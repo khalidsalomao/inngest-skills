@@ -69,24 +69,23 @@ class LoggingMiddleware extends Middleware.BaseMiddleware {
 
   // When a run starts. Can repeat if the run starts with parallel steps
   onRunStart({ ctx, fn }: Middleware.OnRunStartArgs) {
-    logger.info("Function starting", {
+    this.client.logger.info("Function starting", {
       functionId: fn.id(),
       eventName: ctx.event.name,
       runId: ctx.runId
     });
   }
 
-  onRunComplete({ ctx, fn, output }: Middleware.OnRunCompleteArgs) {
-    logger.info("Function completed", {
+  onRunComplete({ ctx, fn }: Middleware.OnRunCompleteArgs) {
+    this.client.logger.info("Function completed", {
       functionId: fn.id(),
-      runId: ctx.runId,
-      output
+      runId: ctx.runId
     });
   }
 
   // isFinalAttempt is false when the run will be retried
   onRunError({ ctx, fn, error, isFinalAttempt }: Middleware.OnRunErrorArgs) {
-    logger.error("Function failed", {
+    this.client.logger.error("Function failed", {
       functionId: fn.id(),
       runId: ctx.runId,
       error,
@@ -96,7 +95,9 @@ class LoggingMiddleware extends Middleware.BaseMiddleware {
 
   // Return the arg, modified or not
   transformSendEvent(arg: Middleware.TransformSendEventArgs) {
-    logger.info("Sending events", { events: arg.events.map((e) => e.name) });
+    this.client.logger.info("Sending events", {
+      events: arg.events.map((e) => e.name)
+    });
     return arg;
   }
 }
@@ -207,6 +208,7 @@ Captures exceptions, adds tracing to each function run, and includes function ID
 
 ```typescript
 import { Middleware } from "inngest";
+import { metrics } from "./metrics"; // your metrics client
 
 // metrics calls must not throw, or the step runs again
 class MetricsMiddleware extends Middleware.BaseMiddleware {

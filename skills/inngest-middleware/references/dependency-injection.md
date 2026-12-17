@@ -59,6 +59,7 @@ When a dependency depends on the event or needs setup of its own, add it to `ctx
 
 ```typescript
 import { Inngest, Middleware, NonRetriableError } from "inngest";
+import { getApiClient } from "./api-client"; // returns a shared client per region
 
 class RegionalClientMiddleware extends Middleware.BaseMiddleware {
   readonly id = "regional-client";
