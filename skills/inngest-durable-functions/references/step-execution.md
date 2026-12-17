@@ -10,7 +10,7 @@ Deep dive into how Inngest executes steps, handles memoization, and manages stat
 2. **Step discovery**: Step encountered, code executes
 3. **State persistence**: Result sent to Inngest, stored in state
 4. **Continuation**: With checkpointing (on by default in v4), execution moves on to the next sequential step in the same request
-5. **Subsequent execution**: After a sleep, wait, retry, parallel steps or `maxRuntime`, the function is re-called with event + previous state
+5. **Subsequent execution**: After a sleep, wait, `step.invoke()`, retry, parallel steps or `maxRuntime`, the function is re-called with event + previous state
 6. **Memoization**: Previous step results injected, execution continues
 
 ### Steps and HTTP Requests
@@ -36,6 +36,7 @@ const importContacts = inngest.createFunction(
       return await importContacts(normalizedRows);
     });
 
+    // HTTP Request #4 - Gets previous results, returns
     return { results };
   }
 );

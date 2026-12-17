@@ -358,6 +358,7 @@ const respectRateLimit = inngest.createFunction(
 
 ```typescript
 import winston from "winston";
+import { ConsoleLogger, Inngest, wrapStringFirstLogger } from "inngest";
 
 // Configure logger
 const logger = winston.createLogger({
@@ -368,12 +369,10 @@ const logger = winston.createLogger({
 
 const inngest = new Inngest({
   id: "my-app",
-  logger // Pass logger to client
+  logger: wrapStringFirstLogger(logger) // v4 logs (fields, message), Winston expects (message, fields)
 });
 
 // Or use the built-in ConsoleLogger for simple log level control
-import { ConsoleLogger, Inngest } from "inngest";
-
 const inngest = new Inngest({
   id: "my-app",
   logger: new ConsoleLogger({ level: "debug" }) // "debug" | "info" | "warn" | "error"
@@ -389,17 +388,17 @@ const processData = inngest.createFunction(
   { id: "process-data", triggers: [{ event: "data/process.requested" }] },
   async ({ event, step, logger }) => {
     const result = await step.run("fetch-data", async () => {
-      logger.info("Fetching data for user", { userId: event.data.userId });
+      logger.info({ userId: event.data.userId }, "Fetching data for user");
       return await fetchUserData(event.data.userId);
     });
 
     // The injected logger is silent while completed steps replay
-    logger.info("Processing complete", { resultCount: result.length });
+    logger.info({ resultCount: result.length }, "Processing complete");
   }
 );
 ```
 
-The `logger` from the function arguments works inside and outside steps because it stays silent while completed steps replay. A line outside steps can still repeat when the function retries or when parallel steps follow it. Any other logger, including `console`, repeats each time the function re-runs, so call it inside the step whose work it describes.
+The injected `logger` stays silent while completed steps replay, so it also works outside steps, though a line there can repeat on a retry or before parallel steps. Call `console` and other loggers inside a step, because they repeat on every re-run.
 
 ## Performance Optimization
 
@@ -415,7 +414,7 @@ const realTimeFunction = inngest.createFunction(
     id: "real-time-function",
     triggers: [{ event: "realtime/process" }],
     checkpointing: {
-      maxRuntime: "50s", // For serverless with 60s timeout
+      maxRuntime: "45s", // For serverless with 60s timeout
     }
   },
   async ({ event, step }) => {

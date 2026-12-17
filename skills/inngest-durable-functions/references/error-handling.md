@@ -301,7 +301,7 @@ const processWithFailureHandler = inngest.createFunction(
         eventName: event.name,
         runId,
         error: error.message,
-        eventData: event.data
+        eventId: event.data.event.id
       });
 
       // Send alert
@@ -310,7 +310,7 @@ const processWithFailureHandler = inngest.createFunction(
         functionId: "process-with-failure-handler",
         runId,
         error: error.message,
-        eventData: event.data
+        eventId: event.data.event.id
       });
     }
   },
@@ -342,20 +342,20 @@ const structuredErrorLogging = inngest.createFunction(
     try {
       const result = await step.run("api-call-with-logging", async () => {
         try {
-          logger.info("Starting API call", {
+          logger.info({
             ...baseContext,
             step: "api-call-with-logging",
             endpoint: event.data.endpoint
-          });
+          }, "Starting API call");
 
           const response = await externalAPI.call(event.data);
 
-          logger.info("API call succeeded", {
+          logger.info({
             ...baseContext,
             step: "api-call-with-logging",
             responseStatus: response.status,
             responseSize: JSON.stringify(response.data).length
-          });
+          }, "API call succeeded");
 
           return response.data;
         } catch (error) {
@@ -371,7 +371,7 @@ const structuredErrorLogging = inngest.createFunction(
             retryAttempt: step.attempt || 0
           };
 
-          logger.error("API call failed", errorContext);
+          logger.error(errorContext, "API call failed");
 
           // Add to error tracking service
           await errorTracker.captureException(error, errorContext);
@@ -381,11 +381,11 @@ const structuredErrorLogging = inngest.createFunction(
       });
     } catch (stepFailure) {
       // Final error handling after all retries
-      logger.error("Step failed after all retries", {
+      logger.error({
         ...baseContext,
         finalError: stepFailure.message,
         totalAttempts: (stepFailure.attempt || 0) + 1
-      });
+      }, "Step failed after all retries");
 
       throw stepFailure;
     }

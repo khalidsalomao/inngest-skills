@@ -11,7 +11,7 @@ Build robust, durable workflows with Inngest's step methods. Each step is retrie
 
 ## Core Concept
 
-**🔄 Critical: Your function can re-run from the beginning.** Sleeps, waits, retries, parallel steps and reaching `maxRuntime` start a new request, which runs the code outside steps again and reuses the results of completed steps. Put ALL non-deterministic code (API calls, DB queries, randomness) inside steps, never outside.
+**🔄 Critical: Your function can re-run from the beginning.** Sleeps, waits, `step.invoke()`, retries, parallel steps and reaching `maxRuntime` start a new request, which runs the code outside steps again and reuses the results of completed steps. Put ALL non-deterministic code (API calls, DB queries, randomness) inside steps, never outside.
 
 **📊 Step Limits:** Every function has a maximum of 1,000 steps, 4MB of output per step and 32MB of total run state.
 
@@ -165,8 +165,8 @@ const signal = await step.waitForSignal("wait-for-task-completion", {
   onConflict: "replace" // Required: "replace" overwrites pending signal, "fail" throws an error
 });
 
-// Send signal elsewhere via Inngest API or SDK
-// POST /v1/events with signal matching taskId
+// Send the signal from other code. Sending an event does not resume this wait.
+// await inngest.sendSignal({ signal: taskId, data: { approved: true } });
 ```
 
 **When to use:**

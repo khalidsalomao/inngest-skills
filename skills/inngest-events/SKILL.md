@@ -285,12 +285,12 @@ const handleFailures = inngest.createFunction(
     const { function_id, run_id, error } = event.data;
 
     await step.run("log-failure", async () => {
-      logger.error("Function failed", {
+      logger.error({
         functionId: function_id,
         runId: run_id,
         error: error.message,
         stack: error.stack
-      });
+      }, "Function failed");
     });
 
     // Alert on critical function failures

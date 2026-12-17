@@ -12,9 +12,13 @@ Checkpointing executes steps **immediately on your server** rather than waiting 
 - **With checkpointing**: Near-zero latency between steps, periodic checkpoints
 
 ```typescript
-// Traditional execution: Each step = separate HTTP request
+// Checkpointing turned off: Each step = separate HTTP request
 const traditional = inngest.createFunction(
-  { id: "traditional-execution", triggers: [{ event: "process/traditional" }] },
+  {
+    id: "traditional-execution",
+    triggers: [{ event: "process/traditional" }],
+    checkpointing: false
+  },
   async ({ event, step }) => {
     // Step 1: HTTP request to Inngest → response → continue
     const data = await step.run("fetch-data", () => fetchData());
@@ -22,7 +26,7 @@ const traditional = inngest.createFunction(
     // Step 2: HTTP request to Inngest → response → continue
     const processed = await step.run("process", () => process(data));
 
-    // Step 3: HTTP request to Inngest → response → complete
+    // Step 3: HTTP request to Inngest → response → continue
     return await step.run("save", () => save(processed));
   }
 );
@@ -80,7 +84,7 @@ const serverlessFunction = inngest.createFunction(
     id: "serverless-function",
     triggers: [{ event: "realtime/serverless" }],
     checkpointing: {
-      maxRuntime: "4m45s" // Leave buffer before platform timeout
+      maxRuntime: "4m" // For a 5-minute platform timeout
     }
   },
   async ({ event, step }) => {
@@ -139,7 +143,7 @@ const advancedCheckpointing = inngest.createFunction(
     triggers: [{ event: "process/advanced" }],
     checkpointing: {
       // Maximum time to execute continuously before returning response
-      maxRuntime: "300s", // Default: unlimited (0)
+      maxRuntime: "300s", // Default: 10s with serve(), 5m with connect(). "0" = unlimited
 
       // Number of steps to buffer before checkpointing
       bufferedSteps: 3, // Default: 1 (no buffering)
@@ -165,7 +169,11 @@ const advancedCheckpointing = inngest.createFunction(
 );
 ```
 
+A function's `checkpointing` object replaces the client's, so repeat `maxRuntime` in it.
+
 ### Platform-Specific Runtime Limits
+
+`maxRuntime` is checked only between steps. Keep `maxRuntime` plus your longest step below the platform timeout.
 
 ```typescript
 // Vercel Functions (5-minute timeout)
@@ -174,7 +182,7 @@ const vercelFunction = inngest.createFunction(
     id: "vercel-optimized",
     triggers: [{ event: "process/vercel" }],
     checkpointing: {
-      maxRuntime: "4m45s" // Leave 15s buffer for cleanup
+      maxRuntime: "4m" // Leaves 1m for the step that is running
     }
   },
   async ({ event, step }) => {
@@ -188,7 +196,7 @@ const lambdaFunction = inngest.createFunction(
     id: "lambda-optimized",
     triggers: [{ event: "process/lambda" }],
     checkpointing: {
-      maxRuntime: "14m30s" // Leave 30s buffer
+      maxRuntime: "12m" // Leaves 3m for the step that is running
     }
   },
   async ({ event, step }) => {
@@ -465,8 +473,7 @@ const highThroughputConfig = {
 
 ### Known Limitations
 
-- **Parallel step execution**: Switches to standard orchestration when function branches into parallel steps
-- **No checkpointing resume**: After parallel execution, checkpointing doesn't resume
+- **Parallel step execution**: Switches to standard orchestration while parallel steps run, then checkpointing resumes
 - **Middleware compatibility**: Ensure SDK version >=3.51.0 for proper middleware transforms
 
 ### Feature Support Matrix

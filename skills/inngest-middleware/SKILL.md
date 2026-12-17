@@ -69,35 +69,33 @@ class LoggingMiddleware extends Middleware.BaseMiddleware {
 
   // When a run starts. Can repeat if the run starts with parallel steps
   onRunStart({ ctx, fn }: Middleware.OnRunStartArgs) {
-    this.client.logger.info("Function starting", {
-      functionId: fn.id(),
-      eventName: ctx.event.name,
-      runId: ctx.runId
-    });
+    this.client.logger.info(
+      { functionId: fn.id(), eventName: ctx.event.name, runId: ctx.runId },
+      "Function starting"
+    );
   }
 
   onRunComplete({ ctx, fn }: Middleware.OnRunCompleteArgs) {
-    this.client.logger.info("Function completed", {
-      functionId: fn.id(),
-      runId: ctx.runId
-    });
+    this.client.logger.info(
+      { functionId: fn.id(), runId: ctx.runId },
+      "Function completed"
+    );
   }
 
   // isFinalAttempt is false when the run will be retried
   onRunError({ ctx, fn, error, isFinalAttempt }: Middleware.OnRunErrorArgs) {
-    this.client.logger.error("Function failed", {
-      functionId: fn.id(),
-      runId: ctx.runId,
-      error,
-      isFinalAttempt
-    });
+    this.client.logger.error(
+      { functionId: fn.id(), runId: ctx.runId, err: error, isFinalAttempt },
+      "Function failed"
+    );
   }
 
   // Return the arg, modified or not
   transformSendEvent(arg: Middleware.TransformSendEventArgs) {
-    this.client.logger.info("Sending events", {
-      events: arg.events.map((e) => e.name)
-    });
+    this.client.logger.info(
+      { events: arg.events.map((e) => e.name) },
+      "Sending events"
+    );
     return arg;
   }
 }
@@ -110,7 +108,7 @@ Hooks come in three kinds:
 
 - `on*` hooks observe. Errors they throw are logged and do not fail the run.
 - `transform*` hooks return the arg, changed or not.
-- `wrap*` hooks call `next()` and return its result. Catch errors from your own code in them. In `wrapStepHandler`, an uncaught error makes a completed step run again. In `wrapStep`, an error thrown while a completed step replays becomes an unhandled rejection and the request never finishes. In `wrapStep` and `wrapFunctionHandler`, `next()` may never resolve when the request ends early, so put no required cleanup after it.
+- `wrap*` hooks call `next()` and return its result. Catch errors from your own code in them: in `wrapStepHandler` an uncaught error re-runs a completed step, and in `wrapStep` it can hang the request. In `wrapStep` and `wrapFunctionHandler`, `next()` may never resolve, so put no required cleanup after it.
 
 See [Middleware lifecycle](https://www.inngest.com/docs-markdown/reference/typescript/v4/middleware/lifecycle) for when each hook runs, or the doc comments on `Middleware.BaseMiddleware` in the installed package.
 
@@ -125,7 +123,9 @@ Share expensive or stateful clients across all functions. **See [Dependency Inje
 ### Quick Example - Built-in DI
 
 ```typescript
-import { dependencyInjectionMiddleware } from "inngest";
+import { Inngest, dependencyInjectionMiddleware } from "inngest";
+import OpenAI from "openai";
+import { PrismaClient } from "@prisma/client";
 
 const inngest = new Inngest({
   id: 'my-app',
@@ -140,17 +140,22 @@ const inngest = new Inngest({
 // Functions automatically get injected dependencies
 inngest.createFunction(
   { id: "ai-summary", triggers: [{ event: "document/uploaded" }] },
-  async ({ event, openai, db }) => {
-    // Dependencies available in function context
-    const summary = await openai.chat.completions.create({
-      messages: [{ role: "user", content: event.data.content }],
-      model: "gpt-4",
+  async ({ event, step, openai, db }) => {
+    // Use dependencies inside steps, so a retry does not repeat finished work
+    const summary = await step.run("summarize", async () => {
+      const completion = await openai.chat.completions.create({
+        messages: [{ role: "user", content: event.data.content }],
+        model: "gpt-4",
+      });
+      return completion.choices[0].message.content;
     });
 
-    await db.document.update({
-      where: { id: event.data.documentId },
-      data: { summary: summary.choices[0].message.content }
-    });
+    await step.run("save-summary", () =>
+      db.document.update({
+        where: { id: event.data.documentId },
+        data: { summary }
+      })
+    );
   }
 );
 ```
@@ -200,7 +205,7 @@ const inngest = new Inngest({
 });
 ```
 
-Captures exceptions, adds tracing to each function run, and includes function ID and event names as context. Requires `@sentry/*@>=8.0.0`.
+Captures exceptions, adds tracing to each function run, and includes function ID and event names as context. It also sends the full decrypted event to Sentry as the `inngest.event` attribute. Remove it in your Sentry config if events hold private data. Requires `@sentry/*@>=8.0.0`.
 
 ## Common Middleware Patterns
 

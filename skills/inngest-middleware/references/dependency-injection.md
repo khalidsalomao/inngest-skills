@@ -7,10 +7,13 @@ Detailed patterns for sharing expensive or stateful clients across all functions
 Inngest provides built-in dependency injection middleware that automatically injects dependencies into function contexts:
 
 ```typescript
-import { dependencyInjectionMiddleware } from "inngest";
+import { Inngest, dependencyInjectionMiddleware } from "inngest";
 import OpenAI from "openai";
 import { PrismaClient } from "@prisma/client";
 import { createClient } from "redis";
+
+const redis = createClient({ url: process.env.REDIS_URL });
+await redis.connect();
 
 const inngest = new Inngest({
   id: "my-app",
@@ -20,10 +23,7 @@ const inngest = new Inngest({
         apiKey: process.env.OPENAI_API_KEY
       }),
       db: new PrismaClient(),
-      redis: createClient({
-        host: process.env.REDIS_HOST,
-        port: process.env.REDIS_PORT
-      })
+      redis
     })
   ]
 });
@@ -31,23 +31,26 @@ const inngest = new Inngest({
 // Functions automatically get injected dependencies
 inngest.createFunction(
   { id: "ai-summary", triggers: [{ event: "document/uploaded" }] },
-  async ({ event, openai, db, redis }) => {
-    // All dependencies available in function context
-    const summary = await openai.chat.completions.create({
-      messages: [{ role: "user", content: event.data.content }],
-      model: "gpt-4"
+  async ({ event, step, openai, db, redis }) => {
+    // Use dependencies inside steps, so a retry does not repeat finished work
+    const summary = await step.run("summarize", async () => {
+      const completion = await openai.chat.completions.create({
+        messages: [{ role: "user", content: event.data.content }],
+        model: "gpt-4"
+      });
+      return completion.choices[0].message.content;
     });
 
-    await db.document.update({
-      where: { id: event.data.documentId },
-      data: { summary: summary.choices[0].message.content }
-    });
+    await step.run("save-summary", () =>
+      db.document.update({
+        where: { id: event.data.documentId },
+        data: { summary }
+      })
+    );
 
     // Cache the result
-    await redis.setex(
-      `summary:${event.data.documentId}`,
-      3600,
-      summary.choices[0].message.content
+    await step.run("cache-summary", () =>
+      redis.setEx(`summary:${event.data.documentId}`, 3600, summary ?? "")
     );
   }
 );
@@ -55,7 +58,7 @@ inngest.createFunction(
 
 ## Custom Dependency Injection
 
-When a dependency depends on the event or needs setup of its own, add it to `ctx` in `transformFunctionInput`. This hook runs on every request of every function on the client, so create expensive clients once outside the class and allow for events that lack the field you read. An error thrown here fails the attempt without calling `onRunError`.
+When a dependency depends on the event, add it to `ctx` in `transformFunctionInput`. This hook runs on every request, so create expensive clients outside the class. An error thrown here fails the attempt without calling `onRunError`.
 
 ```typescript
 import { Inngest, Middleware, NonRetriableError } from "inngest";

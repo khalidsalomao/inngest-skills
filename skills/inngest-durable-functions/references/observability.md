@@ -160,12 +160,13 @@ Extended traces automatically instruments these libraries when creating a new pr
 
 ## Logging Best Practices
 
-**Tip**: Use a logger that supports a child logger for automatic function metadata insertion. Supported libraries include Winston, Pino, Bunyan, and Roarr.
+**Tip**: Use a logger with `.child()`, such as Pino or Bunyan, to get run metadata on every line automatically. A wrapped Winston logger has no `.child()`, so log `runId` yourself.
 
 ### Logger Configuration with Extended Traces
 
 ```typescript
 import winston from "winston";
+import { Inngest, wrapStringFirstLogger } from "inngest";
 import { extendedTracesMiddleware } from "inngest/experimental";
 
 // Configure Winston with JSON format for structured logging
@@ -188,7 +189,7 @@ const extendedTraces = extendedTracesMiddleware();
 
 export const inngest = new Inngest({
   id: "my-app",
-  logger, // Pass logger to client
+  logger: wrapStringFirstLogger(logger), // v4 logs (fields, message), Winston expects (message, fields)
   middleware: [extendedTraces]
 });
 ```
@@ -199,24 +200,23 @@ export const inngest = new Inngest({
 const observableFunction = inngest.createFunction(
   { id: "observable-function", triggers: [{ event: "process/observable" }] },
   async ({ event, step, logger, runId }) => {
-    // Logger automatically includes function metadata when using .child()
-    logger.info("Function started", {
-      eventData: event.data,
+    logger.info({
+      eventId: event.id,
       runId
-    });
+    }, "Function started");
 
     const userData = await step.run("fetch-user-data", async () => {
-      logger.info("Fetching user data", {
+      logger.info({
         userId: event.data.userId
-      });
+      }, "Fetching user data");
 
       const data = await userService.getUser(event.data.userId);
 
-      logger.info("User data fetched", {
+      logger.info({
         userId: data.id,
         userType: data.type,
         dataSize: JSON.stringify(data).length
-      });
+      }, "User data fetched");
 
       return data;
     });
@@ -228,27 +228,27 @@ const observableFunction = inngest.createFunction(
       try {
         const processed = await dataProcessor.process(userData);
 
-        logger.info("Data processing completed", {
+        logger.info({
           processingTime: Date.now() - startTime,
           resultSize: processed.length
-        });
+        }, "Data processing completed");
 
         return processed;
       } catch (error) {
-        logger.error("Data processing failed", {
+        logger.error({
           processingTime: Date.now() - startTime,
           error: error.message,
           userId: userData.id
-        });
+        }, "Data processing failed");
         throw error;
       }
     });
 
-    logger.info("Function completed successfully", {
+    logger.info({
       totalExecutionTime: Date.now() - event.ts,
       stepsExecuted: 2,
       resultCount: result.length
-    });
+    }, "Function completed successfully");
 
     return result;
   }
@@ -270,45 +270,45 @@ const correlatedLogging = inngest.createFunction(
       runId
     };
 
-    logger.info("Starting correlated process", baseContext);
+    logger.info(baseContext, "Starting correlated process");
 
     const step1Result = await step.run("external-api-call", async () => {
-      logger.info("Calling external API", {
+      logger.info({
         ...baseContext,
         step: "external-api-call",
         endpoint: "/api/user-data"
-      });
+      }, "Calling external API");
 
       try {
         const response = await externalAPI.getUserData(event.data.userId, {
           headers: { "X-Correlation-ID": correlationId }
         });
 
-        logger.info("External API call successful", {
+        logger.info({
           ...baseContext,
           step: "external-api-call",
           responseStatus: response.status,
           responseTime: response.responseTime
-        });
+        }, "External API call successful");
 
         return response.data;
       } catch (error) {
-        logger.error("External API call failed", {
+        logger.error({
           ...baseContext,
           step: "external-api-call",
           error: error.message,
           statusCode: error.status
-        });
+        }, "External API call failed");
         throw error;
       }
     });
 
     await step.run("database-operation", async () => {
-      logger.info("Performing database operation", {
+      logger.info({
         ...baseContext,
         step: "database-operation",
         operation: "upsert"
-      });
+      }, "Performing database operation");
 
       const result = await database.users.upsert({
         id: event.data.userId,
@@ -316,12 +316,12 @@ const correlatedLogging = inngest.createFunction(
         correlationId // Include in database record
       });
 
-      logger.info("Database operation completed", {
+      logger.info({
         ...baseContext,
         step: "database-operation",
         recordId: result.id,
         operation: "upsert"
-      });
+      }, "Database operation completed");
 
       return result;
     });
@@ -431,6 +431,8 @@ const customTracing = inngest.createFunction(
 
 ```typescript
 import winston from "winston";
+import { Inngest, wrapStringFirstLogger } from "inngest";
+import { extendedTracesMiddleware } from "inngest/experimental";
 
 const datadogLogger = winston.createLogger({
   level: "info",
@@ -450,7 +452,7 @@ const datadogLogger = winston.createLogger({
 
 export const inngest = new Inngest({
   id: "my-app",
-  logger: datadogLogger,
+  logger: wrapStringFirstLogger(datadogLogger),
   middleware: [extendedTracesMiddleware()]
 });
 ```
@@ -546,37 +548,36 @@ const debugFunction = inngest.createFunction(
       event.data.debug || process.env.NODE_ENV === "development";
 
     if (isDebugMode) {
-      logger.debug("Debug mode enabled", {
-        eventData: event.data,
+      logger.debug({
+        eventId: event.id,
         environment: process.env.NODE_ENV
-      });
+      }, "Debug mode enabled");
     }
 
     const result = await step.run("debug-operation", async () => {
+      const startTime = Date.now();
+
       if (isDebugMode) {
-        logger.debug("Starting debug operation", {
-          input: event.data,
-          timestamp: Date.now()
-        });
+        logger.debug({ eventId: event.id }, "Starting debug operation");
       }
 
       try {
         const result = await someOperation(event.data);
 
         if (isDebugMode) {
-          logger.debug("Operation completed", {
-            result: result,
+          logger.debug({
+            eventId: event.id,
             executionTime: Date.now() - startTime
-          });
+          }, "Operation completed");
         }
 
         return result;
       } catch (error) {
-        logger.error("Operation failed", {
+        logger.error({
           error: error.message,
           stack: isDebugMode ? error.stack : undefined,
-          input: event.data
-        });
+          eventId: event.id
+        }, "Operation failed");
         throw error;
       }
     });
