@@ -150,12 +150,13 @@ inngest.createFunction(
       return completion.choices[0].message.content;
     });
 
-    await step.run("save-summary", () =>
-      db.document.update({
+    // Return nothing, so the updated row is not stored as step output
+    await step.run("save-summary", async () => {
+      await db.document.update({
         where: { id: event.data.documentId },
         data: { summary }
-      })
-    );
+      });
+    });
   }
 );
 ```
@@ -205,7 +206,7 @@ const inngest = new Inngest({
 });
 ```
 
-Captures exceptions, adds tracing to each function run, and includes function ID and event names as context. It also sends the full decrypted event to Sentry as the `inngest.event` attribute. Remove it in your Sentry config if events hold private data. Requires `@sentry/*@>=8.0.0`.
+Captures exceptions, adds tracing to each function run, and includes function ID and event names as context. It also sends the full decrypted event to Sentry as the `inngest.event` attribute. If events hold private data, remove it with `beforeSendSpan` (Sentry 9 or later), because `beforeSend` never sees it. Requires `@sentry/*@>=8.0.0`.
 
 ## Common Middleware Patterns
 

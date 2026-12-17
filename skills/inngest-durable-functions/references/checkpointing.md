@@ -473,7 +473,7 @@ const highThroughputConfig = {
 
 ### Known Limitations
 
-- **Parallel step execution**: Switches to standard orchestration while parallel steps run, then checkpointing resumes
+- **Parallel step execution**: Switches to standard orchestration while parallel steps run. Checkpointing then resumes, unless `optimizeParallelism` is `false`
 - **Middleware compatibility**: Ensure SDK version >=3.51.0 for proper middleware transforms
 
 ### Feature Support Matrix

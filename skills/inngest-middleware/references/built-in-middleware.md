@@ -102,7 +102,7 @@ const inngest = new Inngest({
       key: process.env.ENCRYPTION_KEY,
     }),
 
-    // Finally error tracking (from "@inngest/middleware-sentry")
+    // Finally error tracking (from "@inngest/middleware-sentry"). It sends the decrypted event
     sentryMiddleware()
   ]
 });

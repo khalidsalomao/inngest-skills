@@ -41,12 +41,13 @@ inngest.createFunction(
       return completion.choices[0].message.content;
     });
 
-    await step.run("save-summary", () =>
-      db.document.update({
+    // Return nothing, so the updated row is not stored as step output
+    await step.run("save-summary", async () => {
+      await db.document.update({
         where: { id: event.data.documentId },
         data: { summary }
-      })
-    );
+      });
+    });
 
     // Cache the result
     await step.run("cache-summary", () =>
