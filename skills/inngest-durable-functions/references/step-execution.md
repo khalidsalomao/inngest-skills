@@ -7,15 +7,15 @@ Deep dive into how Inngest executes steps, handles memoization, and manages stat
 ### Execution Flow
 
 1. **Initial execution**: Function called with event payload
-2. **Step discovery**: First step encountered, code executes
+2. **Step discovery**: Step encountered, code executes
 3. **State persistence**: Result sent to Inngest, stored in state
-4. **Function interruption**: Execution stops after first step
-5. **Subsequent execution**: Function re-called with event + previous state
-6. **Memoization**: Previous step result injected, execution continues
+4. **Continuation**: With checkpointing (on by default in v4), execution moves on to the next sequential step in the same request
+5. **Subsequent execution**: After a sleep, wait, retry, parallel steps or `maxRuntime`, the function is re-called with event + previous state
+6. **Memoization**: Previous step results injected, execution continues
 
-### Each Step = HTTP Request
+### Steps and HTTP Requests
 
-**Tip**: See [references/checkpointing.md](references/checkpointing.md) to handle multiple steps on a single HTTP request, optimizing performance for low latency.
+By default, the three steps below run in one HTTP request. The comments show what happens with `checkpointing: false`. See [checkpointing.md](checkpointing.md) for configuration.
 
 ```typescript
 const importContacts = inngest.createFunction(
@@ -214,7 +214,7 @@ const dynamicSteps = inngest.createFunction(
 
 ### Step Overhead
 
-- Each step adds ~50-100ms overhead (See "checkpointing" reference)
+- Without checkpointing, each step adds ~50-100ms overhead (see [checkpointing.md](checkpointing.md))
 - Consider **step granularity** vs **retry isolation**
 
 ```typescript
@@ -225,7 +225,7 @@ const tooGranular = inngest.createFunction(
     const a = await step.run("step-1", () => simpleOperation1());
     const b = await step.run("step-2", () => simpleOperation2(a));
     const c = await step.run("step-3", () => simpleOperation3(b));
-    // 3 atomic requests for simple operations
+    // 3 separate steps to save and track for simple operations
   }
 );
 

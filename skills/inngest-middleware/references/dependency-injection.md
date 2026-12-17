@@ -55,76 +55,37 @@ inngest.createFunction(
 
 ## Custom Dependency Injection
 
-For more control over dependency injection, create custom middleware:
+When a dependency depends on the event or needs setup of its own, add it to `ctx` in `transformFunctionInput`. This hook runs on every request of every function on the client, so create expensive clients once outside the class and allow for events that lack the field you read. An error thrown here fails the attempt without calling `onRunError`.
 
 ```typescript
-import { InngestMiddleware } from "inngest";
-import Stripe from "stripe";
+import { Inngest, Middleware, NonRetriableError } from "inngest";
 
-const createDependencyMiddleware = (deps: Record<string, any>) => {
-  return new InngestMiddleware({
-    name: "Dependency Injection",
-    init() {
-      return {
-        onFunctionRun() {
-          return {
-            transformInput() {
-              return {
-                ctx: deps // Inject dependencies into context
-              };
-            }
-          };
-        }
-      };
-    }
-  });
-};
+class RegionalClientMiddleware extends Middleware.BaseMiddleware {
+  readonly id = "regional-client";
 
-// Usage with multiple services
+  transformFunctionInput(arg: Middleware.TransformFunctionInputArgs) {
+    const region = arg.ctx.event.data?.region;
+    const api = region ? getApiClient(region) : undefined;
+    return { ...arg, ctx: { ...arg.ctx, api } };
+  }
+}
+
 const inngest = new Inngest({
   id: "my-app",
-  middleware: [
-    createDependencyMiddleware({
-      stripe: new Stripe(process.env.STRIPE_SECRET_KEY, {
-        apiVersion: "2023-10-16"
-      }),
-      analytics: createAnalyticsClient({
-        apiKey: process.env.ANALYTICS_API_KEY
-      }),
-      notifications: createNotificationService({
-        apiKey: process.env.NOTIFICATION_API_KEY,
-        from: process.env.FROM_EMAIL
-      })
-    })
-  ]
+  middleware: [RegionalClientMiddleware]
 });
 
-// Function with injected dependencies
+// `api` is typed in the handler, including `undefined`
 inngest.createFunction(
-  { id: "process-payment", triggers: [{ event: "checkout/completed" }] },
-  async ({ event, stripe, analytics, notifications }) => {
-    // Create payment intent
-    const paymentIntent = await stripe.paymentIntents.create({
-      amount: event.data.amount,
-      currency: "usd",
-      customer: event.data.customerId
-    });
-
-    // Track analytics
-    await analytics.track("payment_processed", {
-      userId: event.data.userId,
-      amount: event.data.amount
-    });
-
-    // Send confirmation
-    await notifications.send({
-      to: event.data.userEmail,
-      template: "payment_confirmation",
-      data: { amount: event.data.amount }
-    });
+  { id: "sync-order", triggers: [{ event: "order/created" }] },
+  async ({ event, step, api }) => {
+    if (!api) throw new NonRetriableError("Event has no region");
+    await step.run("sync", () => api.sync(event.data.orderId));
   }
 );
 ```
+
+See [Dependency injection](https://www.inngest.com/docs-markdown/durable-execution/guides-and-advanced/middleware/dependency-injection) for the official class example.
 
 ## Python Dependency Injection
 
@@ -193,210 +154,14 @@ async def analyze_data(ctx: inngest.Context, step: inngest.StepTools):
     return {"analysis": analysis.choices[0].message.content}
 ```
 
-## Advanced Dependency Patterns
-
-### Lazy Loading Dependencies
-
-Only initialize expensive clients when needed:
-
-```typescript
-const createLazyDependencyMiddleware = () => {
-  let openai: OpenAI | undefined;
-  let stripe: Stripe | undefined;
-
-  return new InngestMiddleware({
-    name: "Lazy Dependency Injection",
-    init() {
-      return {
-        onFunctionRun() {
-          return {
-            transformInput() {
-              return {
-                ctx: {
-                  // Lazy getters
-                  get openai() {
-                    if (!openai) {
-                      openai = new OpenAI({
-                        apiKey: process.env.OPENAI_API_KEY
-                      });
-                    }
-                    return openai;
-                  },
-
-                  get stripe() {
-                    if (!stripe) {
-                      stripe = new Stripe(process.env.STRIPE_SECRET_KEY, {
-                        apiVersion: "2023-10-16"
-                      });
-                    }
-                    return stripe;
-                  }
-                }
-              };
-            }
-          };
-        }
-      };
-    }
-  });
-};
-```
-
-### Scoped Dependencies
-
-Create function-scoped instances:
-
-```typescript
-const createScopedDependencyMiddleware = () => {
-  return new InngestMiddleware({
-    name: "Scoped Dependencies",
-    init() {
-      return {
-        onFunctionRun({ ctx }) {
-          return {
-            transformInput() {
-              // Create new instances per function execution
-              return {
-                ctx: {
-                  logger: createLogger({
-                    runId: ctx.runId,
-                    functionId: ctx.function.id
-                  }),
-                  tracer: createTracer({
-                    traceId: ctx.runId,
-                    service: ctx.function.id
-                  })
-                }
-              };
-            }
-          };
-        }
-      };
-    }
-  });
-};
-```
-
-### Conditional Dependencies
-
-Inject different dependencies based on context:
-
-```typescript
-const createConditionalDependencyMiddleware = () => {
-  return new InngestMiddleware({
-    name: "Conditional Dependencies",
-    init() {
-      const prodDatabase = createDatabaseClient(process.env.DATABASE_URL);
-      const testDatabase = createTestDatabaseClient();
-
-      return {
-        onFunctionRun({ ctx }) {
-          return {
-            transformInput() {
-              const isTest = ctx.event.name.includes("/test");
-              const isProduction = process.env.NODE_ENV === "production";
-
-              return {
-                ctx: {
-                  db: isTest ? testDatabase : prodDatabase,
-                  analytics: isProduction
-                    ? createAnalyticsClient()
-                    : createMockAnalytics(),
-                  cache: isProduction
-                    ? createRedisClient()
-                    : createMemoryCache()
-                }
-              };
-            }
-          };
-        }
-      };
-    }
-  });
-};
-```
-
 ## Best Practices
 
 ### Resource Management
 
 - **Pool connections**: Use connection pools for databases
 - **Reuse instances**: Don't create new clients on every function call
-- **Handle cleanup**: Properly close connections in middleware teardown
+- **Handle cleanup**: Close connections in your own shutdown code. TypeScript v4 middleware has no teardown hook
 
-### Error Handling
+### Testing
 
-```typescript
-const robustDependencyMiddleware = new InngestMiddleware({
-  name: "Robust Dependencies",
-  init() {
-    let db: any;
-
-    const getDatabase = () => {
-      if (!db) {
-        try {
-          db = createDatabaseClient();
-        } catch (error) {
-          console.error("Failed to initialize database:", error);
-          // Return mock or throw based on your needs
-          throw new Error("Database unavailable");
-        }
-      }
-      return db;
-    };
-
-    return {
-      onFunctionRun() {
-        return {
-          transformInput() {
-            return {
-              ctx: {
-                get db() {
-                  return getDatabase();
-                }
-              }
-            };
-          }
-        };
-      }
-    };
-  }
-});
-```
-
-### Testing with Dependencies
-
-```typescript
-// Create test-friendly middleware
-const createTestableMiddleware = (overrides: Record<string, any> = {}) => {
-  return new InngestMiddleware({
-    name: "Testable Dependencies",
-    init() {
-      return {
-        onFunctionRun() {
-          return {
-            transformInput() {
-              return {
-                ctx: {
-                  db: overrides.db || createDatabaseClient(),
-                  openai: overrides.openai || new OpenAI()
-                  // Add more dependencies as needed
-                }
-              };
-            }
-          };
-        }
-      };
-    }
-  });
-};
-
-// In tests
-const mockDb = createMockDatabase();
-const mockOpenAI = createMockOpenAI();
-
-const testMiddleware = createTestableMiddleware({
-  db: mockDb,
-  openai: mockOpenAI
-});
-```
+Pass fakes to `dependencyInjectionMiddleware` on a test client, the same way as real clients.

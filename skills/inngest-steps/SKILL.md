@@ -5,36 +5,36 @@ description: "Use when implementing delays that must survive process restarts (e
 
 # Inngest Steps
 
-Build robust, durable workflows with Inngest's step methods. Each step is a separate HTTP request that can be independently retried and monitored.
+Build robust, durable workflows with Inngest's step methods. Each step is retried and monitored independently.
 
 > **These skills are focused on TypeScript.** For Python or Go, refer to the [Inngest documentation](https://www.inngest.com/llms.txt) for language-specific guidance. Core concepts apply across all languages.
 
 ## Core Concept
 
-**🔄 Critical: Each step re-runs your function from the beginning.** Put ALL non-deterministic code (API calls, DB queries, randomness) inside steps, never outside.
+**🔄 Critical: Your function can re-run from the beginning.** Sleeps, waits, retries, parallel steps and reaching `maxRuntime` start a new request, which runs the code outside steps again and reuses the results of completed steps. Put ALL non-deterministic code (API calls, DB queries, randomness) inside steps, never outside.
 
-**📊 Step Limits:** Every function has a maximum of 1,000 steps and 4MB total step data.
+**📊 Step Limits:** Every function has a maximum of 1,000 steps, 4MB of output per step and 32MB of total run state.
 
 ```typescript
-// ❌ WRONG - will run 4 times
+// ❌ WRONG - the function re-runs after the sleep and creates a different ID
 export default inngest.createFunction(
   { id: "bad-example", triggers: [{ event: "test" }] },
   async ({ step }) => {
-    console.log("This logs 4 times!"); // Outside step = bad
-    await step.run("a", () => console.log("a"));
-    await step.run("b", () => console.log("b"));
-    await step.run("c", () => console.log("c"));
+    const orderId = crypto.randomUUID(); // Outside step = bad
+    await step.run("create-order", () => createOrder(orderId));
+    await step.sleep("wait-for-payment", "1h");
+    await step.run("send-receipt", () => sendReceipt(orderId));
   }
 );
 
-// ✅ CORRECT - logs once each
+// ✅ CORRECT - the step result is saved, so both steps use the same ID
 export default inngest.createFunction(
   { id: "good-example", triggers: [{ event: "test" }] },
   async ({ step }) => {
-    await step.run("log-hello", () => console.log("hello"));
-    await step.run("a", () => console.log("a"));
-    await step.run("b", () => console.log("b"));
-    await step.run("c", () => console.log("c"));
+    const orderId = await step.run("generate-id", () => crypto.randomUUID());
+    await step.run("create-order", () => createOrder(orderId));
+    await step.sleep("wait-for-payment", "1h");
+    await step.run("send-receipt", () => sendReceipt(orderId));
   }
 );
 ```
@@ -70,7 +70,7 @@ await step.run("send-notification", async () => {
 **❌ DON'T:**
 
 - Put deterministic logic in steps unnecessarily
-- Forget that each step = separate HTTP request
+- Assume a whole run happens in one HTTP request
 
 ## step.sleep()
 
@@ -154,7 +154,10 @@ In expressions, `event` = the **original** triggering event, `async` = the **new
 Wait for unique signals (not events). Better for 1:1 matching.
 
 ```typescript
-const taskId = "task-" + crypto.randomUUID();
+const taskId = await step.run(
+  "create-task-id",
+  () => "task-" + crypto.randomUUID()
+);
 
 const signal = await step.waitForSignal("wait-for-task-completion", {
   signal: taskId,
@@ -347,7 +350,7 @@ export default inngest.createFunction(
 
 ## Key Gotchas
 
-**🔄 Function Re-execution:** Code outside steps runs on every step execution
+**🔄 Function Re-execution:** Code outside steps runs again each time the function re-runs
 **⏰ Event Timing:** waitForEvent only catches events sent AFTER the step runs
 **🔢 Step Limits:** Max 1,000 steps per function, 4MB per step output, 32MB per function run in total
 **📨 HTTP Requests:** Checkpointing is enabled by default in v4, reducing HTTP overhead. For serverless platforms, configure `maxRuntime` on the client

@@ -9,7 +9,7 @@ Master Inngest middleware to handle cross-cutting concerns like logging, error t
 
 > **These skills are focused on TypeScript.** For Python or Go, refer to the [Inngest documentation](https://www.inngest.com/llms.txt) for language-specific guidance. Core concepts apply across all languages.
 
-> **Note:** The middleware system was significantly rewritten in v4. The lifecycle hooks documented here reflect the v4 API. If migrating from v3, consult the [migration guide](https://www.inngest.com/docs-markdown/reference/typescript/v4/migrations/v3-to-v4) for details on breaking changes.
+> **Note:** v4 replaced the v3 `InngestMiddleware` object API with classes that extend `Middleware.BaseMiddleware`. Code that imports `InngestMiddleware` is v3 and fails in v4. If migrating from v3, consult the [migration guide](https://www.inngest.com/docs-markdown/reference/typescript/v4/migrations/v3-to-v4) for details on breaking changes.
 
 > **⚠ For Realtime use the `inngest-realtime` skill, NOT this one.** Inngest v3 used `realtimeMiddleware()` from `@inngest/realtime` to inject a `publish` arg into function handlers. **v4 ships realtime natively** — `step.realtime.publish` is built-in, no middleware required. Do NOT install `@inngest/realtime` on a v4 project (it's a v3-era package and produces `TypeError: Cls is not a constructor` at runtime). See the `inngest-realtime` skill for the v4 pattern.
 
@@ -62,71 +62,60 @@ inngest.createFunction(
 ### Basic Middleware Structure
 
 ```typescript
-import { InngestMiddleware } from "inngest";
+import { Inngest, Middleware } from "inngest";
 
-const loggingMiddleware = new InngestMiddleware({
-  name: "Logging Middleware",
-  init() {
-    // Setup phase - runs when client initializes
-    const logger = setupLogger();
+class LoggingMiddleware extends Middleware.BaseMiddleware {
+  readonly id = "logging";
 
-    return {
-      // Function execution lifecycle
-      // Note: `fn` is loosely typed in middleware generics; fn.id works at runtime
-      onFunctionRun({ ctx, fn }) {
-        return {
-          beforeExecution() {
-            logger.info("Function starting", {
-              functionId: fn.id,
-              eventName: ctx.event.name,
-              runId: ctx.runId
-            });
-          },
-
-          afterExecution() {
-            logger.info("Function completed", {
-              functionId: fn.id,
-              runId: ctx.runId
-            });
-          },
-
-          transformOutput({ result }) {
-            // Log function output
-            logger.debug("Function output", {
-              functionId: fn.id,
-              output: result.data
-            });
-
-            // Return unmodified result
-            return { result };
-          }
-        };
-      },
-
-      // Event sending lifecycle
-      onSendEvent() {
-        return {
-          transformInput({ payloads }) {
-            logger.info("Sending events", {
-              count: payloads.length,
-              events: payloads.map((p) => p.name)
-            });
-
-            // Spread to convert readonly array to mutable array
-            return { payloads: [...payloads] };
-          }
-        };
-      }
-    };
+  // When a run starts. Can repeat if the run starts with parallel steps
+  onRunStart({ ctx, fn }: Middleware.OnRunStartArgs) {
+    logger.info("Function starting", {
+      functionId: fn.id(),
+      eventName: ctx.event.name,
+      runId: ctx.runId
+    });
   }
-});
+
+  onRunComplete({ ctx, fn, output }: Middleware.OnRunCompleteArgs) {
+    logger.info("Function completed", {
+      functionId: fn.id(),
+      runId: ctx.runId,
+      output
+    });
+  }
+
+  // isFinalAttempt is false when the run will be retried
+  onRunError({ ctx, fn, error, isFinalAttempt }: Middleware.OnRunErrorArgs) {
+    logger.error("Function failed", {
+      functionId: fn.id(),
+      runId: ctx.runId,
+      error,
+      isFinalAttempt
+    });
+  }
+
+  // Return the arg, modified or not
+  transformSendEvent(arg: Middleware.TransformSendEventArgs) {
+    logger.info("Sending events", { events: arg.events.map((e) => e.name) });
+    return arg;
+  }
+}
+
+// Pass the class, not an instance. Inngest creates one per request.
+const inngest = new Inngest({ id: "my-app", middleware: [LoggingMiddleware] });
 ```
+
+Hooks come in three kinds:
+
+- `on*` hooks observe. Errors they throw are logged and do not fail the run.
+- `transform*` hooks return the arg, changed or not.
+- `wrap*` hooks call `next()` and return its result. Catch errors from your own code in them. In `wrapStepHandler`, an uncaught error makes a completed step run again. In `wrapStep`, an error thrown while a completed step replays becomes an unhandled rejection and the request never finishes. In `wrapStep` and `wrapFunctionHandler`, `next()` may never resolve when the request ends early, so put no required cleanup after it.
+
+See [Middleware lifecycle](https://www.inngest.com/docs-markdown/reference/typescript/v4/middleware/lifecycle) for when each hook runs, or the doc comments on `Middleware.BaseMiddleware` in the installed package.
 
 ### Python Implementation
 
 Python middleware follows a similar pattern. See [Dependency Injection Reference](./references/dependency-injection.md) for complete Python examples.
-
-````
 
 ## Dependency Injection
 
@@ -163,7 +152,7 @@ inngest.createFunction(
     });
   }
 );
-````
+```
 
 ## Middleware Packages
 
@@ -217,44 +206,28 @@ Captures exceptions, adds tracing to each function run, and includes function ID
 ### Metrics and Performance Tracking
 
 ```typescript
-const metricsMiddleware = new InngestMiddleware({
-  name: "Metrics Tracking",
-  init() {
-    return {
-      onFunctionRun({ ctx, fn }) {
-        let startTime: number;
+import { Middleware } from "inngest";
 
-        return {
-          beforeExecution() {
-            startTime = Date.now();
-            metrics.increment("inngest.step.started", {
-              function: fn.id,
-              event: ctx.event.name
-            });
-          },
+// metrics calls must not throw, or the step runs again
+class MetricsMiddleware extends Middleware.BaseMiddleware {
+  readonly id = "metrics";
 
-          afterExecution() {
-            const duration = Date.now() - startTime;
-            metrics.histogram("inngest.step.duration", duration, {
-              function: fn.id,
-              event: ctx.event.name
-            });
-          },
-
-          transformOutput({ result }) {
-            const status = result.error ? "error" : "success";
-            metrics.increment("inngest.step.completed", {
-              function: fn.id,
-              status: status
-            });
-
-            return { result };
-          }
-        };
-      }
-    };
+  // Once per step attempt, for step.run and step.sendEvent
+  async wrapStepHandler({ ctx, fn, next }: Middleware.WrapStepHandlerArgs) {
+    const tags = { function: fn.id(), event: ctx.event.name };
+    const startTime = Date.now();
+    try {
+      const output = await next();
+      metrics.increment("inngest.step.completed", { ...tags, status: "success" });
+      return output;
+    } catch (error) {
+      metrics.increment("inngest.step.completed", { ...tags, status: "error" });
+      throw error;
+    } finally {
+      metrics.histogram("inngest.step.duration", Date.now() - startTime, tags);
+    }
   }
-});
+}
 ```
 
 ### Advanced Patterns
@@ -265,7 +238,7 @@ const metricsMiddleware = new InngestMiddleware({
 
 ### Configuration-Based Middleware
 
-Create reusable middleware with configuration options for different environments and use cases. See reference documentation for complete examples.
+To make middleware configurable, write a function that takes the options and returns the class, as `encryptionMiddleware` does.
 
 ## Best Practices
 
@@ -286,39 +259,8 @@ Create reusable middleware with configuration options for different environments
 - **Feature flags** for gradual rollouts
 - **Custom authentication** and authorization checks
 
-### Error Handling in Middleware
+**More detail:**
 
-```typescript
-const robustMiddleware = new InngestMiddleware({
-  name: "Robust Middleware",
-  init() {
-    return {
-      onFunctionRun({ ctx, fn }) {
-        return {
-          transformOutput({ result }) {
-            try {
-              // Your middleware logic here
-              return performTransformation(result);
-            } catch (middlewareError) {
-              // Log error but don't break the function
-              console.error("Middleware error:", middlewareError);
-
-              // Return original result on middleware failure
-              return { result };
-            }
-          }
-        };
-      }
-    };
-  }
-});
-```
-
-### Testing Middleware
-
-Use Inngest's testing utilities (`createMockContext`, `createMockFunction`) to unit test middleware behavior.
-
-**For complete implementation examples and advanced patterns, see:**
-
+- [Creating middleware](https://www.inngest.com/docs-markdown/durable-execution/guides-and-advanced/middleware/creating-middleware), the official v4 guide
 - [Dependency Injection Reference](./references/dependency-injection.md)
 - [Built-in Middleware Reference](./references/built-in-middleware.md)

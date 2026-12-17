@@ -23,7 +23,7 @@ Master Inngest's durable execution model for building fault-tolerant, long-runni
 ```typescript
 // ❌ BAD: Non-deterministic logic outside steps
 async ({ event, step }) => {
-  const timestamp = Date.now(); // This runs multiple times!
+  const timestamp = Date.now(); // This can run multiple times!
 
   const result = await step.run("process-data", () => {
     return processData(event.data);
@@ -46,7 +46,7 @@ async ({ event, step }) => {
 - **Maximum 1,000 steps** per function run
 - **Maximum 4MB** returned data for each step
 - **Maximum 32MB** combined function run state including, event data, step output, and function output
-- Each step = separate HTTP request (~50-100ms overhead)
+- With checkpointing (on by default in v4), sequential steps share one HTTP request, up to `maxRuntime`. Without it, each step is a separate request (~50-100ms overhead)
 
 If you're hitting these limits, break your function into smaller functions connected via `step.invoke()` or `step.sendEvent()`.
 
@@ -65,7 +65,7 @@ If you're hitting these limits, break your function into smaller functions conne
 - Pure calculations and data transformations
 - Simple validation logic
 - Deterministic operations with no side effects
-- Logging (use outside steps)
+- A log call on its own (see [Function Logging Patterns](#function-logging-patterns))
 
 ## Function Creation
 
@@ -388,21 +388,18 @@ const inngest = new Inngest({
 const processData = inngest.createFunction(
   { id: "process-data", triggers: [{ event: "data/process.requested" }] },
   async ({ event, step, logger }) => {
-    // ✅ GOOD: Log inside steps to avoid duplicates
     const result = await step.run("fetch-data", async () => {
       logger.info("Fetching data for user", { userId: event.data.userId });
       return await fetchUserData(event.data.userId);
     });
 
-    // ❌ AVOID: Logging outside steps can duplicate
-    // logger.info("Processing complete"); // This could run multiple times!
-
-    await step.run("log-completion", async () => {
-      logger.info("Processing complete", { resultCount: result.length });
-    });
+    // The injected logger is silent while completed steps replay
+    logger.info("Processing complete", { resultCount: result.length });
   }
 );
 ```
+
+The `logger` from the function arguments works inside and outside steps because it stays silent while completed steps replay. A line outside steps can still repeat when the function retries or when parallel steps follow it. Any other logger, including `console`, repeats each time the function re-runs, so call it inside the step whose work it describes.
 
 ## Performance Optimization
 
@@ -495,7 +492,7 @@ const robustProcess = inngest.createFunction(
 
 1. **❌ Non-deterministic code outside steps**
 2. **❌ Database calls outside steps**
-3. **❌ Logging outside steps (causes duplicates)**
+3. **❌ Logging outside steps without the injected `logger` (causes duplicates)**
 4. **❌ Changing step IDs after deployment**
 5. **❌ Not handling NonRetriableError cases**
 6. **❌ Ignoring idempotency for critical functions**
